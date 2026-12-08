@@ -46,6 +46,7 @@ systolic_array/
 ├── TB_files/
 │   ├── systolic_array_tb.sv        # Main 4x4 (DW=8) directed, adversarial & randomized TB
 │   ├── systolic_array_param_tb.sv  # Parameterized scaling TB (N=1,2,3,5; DW=4,5)
+│   ├── systolic_array_scale_tb.sv  # Large-grid scaling TB (8x8 & 16x16, DW=8)
 │   ├── systolic_array_edge_tb.sv   # Edge cases, overflow bounds & real-input showcase TB
 │   ├── systolic_array_golden.py    # Independent Python golden model for systolic_array
 │   ├── pe_tb.sv                    # Unit TB for PE (DW=8 + exhaustive DW=4)
@@ -171,27 +172,34 @@ systolic_array/
    ```
    Expected: `[PASS] systolic_array_param_tb: N=1(18), N=2(18), N=3(18), N=5(18) checks passed`
 
-3. **Edge-Case, Overflow Boundary & Real-Input Testbench:**
+3. **Large-Grid Scaling Testbench (`8×8` & `16×16`, `DATA_WIDTH=8`):**
+   ```bash
+   iverilog -g2012 -Wall -o /tmp/sa_scale.vvp RTL_files/pe.sv RTL_files/systolic_array.sv TB_files/systolic_array_scale_tb.sv
+   vvp /tmp/sa_scale.vvp
+   ```
+   Expected: `[PASS] systolic_array_scale_tb: 8x8 (8 checks, 136 cyc/run) and 16x16 (8 checks, 528 cyc/run) passed with 0 errors`
+
+4. **Edge-Case, Overflow Boundary & Real-Input Testbench:**
    ```bash
    iverilog -g2012 -Wall -o /tmp/sa_edge.vvp RTL_files/pe.sv RTL_files/systolic_array.sv TB_files/systolic_array_edge_tb.sv
    vvp /tmp/sa_edge.vvp
    ```
    Expected: `[PASS] systolic_array_edge_tb: all 12 edge/overflow/real-input checks passed`
 
-4. **Processing Element (`pe`) Unit Testbench:**
+5. **Processing Element (`pe`) Unit Testbench:**
    ```bash
    iverilog -g2012 -Wall -o /tmp/pe_tb.vvp RTL_files/pe.sv TB_files/pe_tb.sv
    vvp /tmp/pe_tb.vvp
    ```
    Expected: `[PASS] pe_tb completed 602 checks with 0 errors`
 
-5. **Python Golden Reference Self-Check (`systolic_array`):**
+6. **Python Golden Reference Self-Check (`systolic_array`):**
    ```bash
    python3 TB_files/systolic_array_golden.py
    ```
    Expected: `systolic_array_golden.py self-check passed.`
 
-6. **Coverage, Fuzzing, & Formal Proof (via `vtest` & `yosys`):**
+7. **Coverage, Fuzzing, & Formal Proof (via `vtest` & `yosys`):**
    ```bash
    # PE toggle coverage (>= 80% gate)
    vtest run RTL_files/pe.sv TB_files/pe_tb.sv --cov --min-cov 80
@@ -238,7 +246,35 @@ Produces **`C_out`** in `36` clock cycles (`done = 1, busy = 0, ready = 1`):
 
 ---
 
-## 8. Synthesis & Tool Compatibility Notes
+## 8. Clock Cycle & Scaling Comparison (Up to `1024 × 1024`)
+
+Multiplying two `N × N` matrices requires **$N^3$ total MAC operations**. A conventional scalar or single-MAC processor must execute all $N^3$ operations sequentially (plus memory/loop overhead), whereas a systolic array reuses activations across `N` columns in parallel to slash cycle count from **$O(N^3)$** down to **$O(N^2)$** in this row-by-row FSM (and **$O(N)$** in a continuously streamed array).
+
+### Cycle Count Comparison (`N = 4` to `N = 1024`)
+
+| Matrix Size (`N × N`) | Total MAC Ops ($N^3$) | Scalar CPU (~4–6 cyc/MAC, est.) | Ideal 1-MAC Unit ($N^3$ cyc) | **This Systolic Array** ($N(2N+1)$ cyc, $N^2$ PEs) | Speedup vs 1-MAC | Fully Streamed Systolic ($3N - 1$ cyc, $O(N)$) |
+|---:|---:|---:|---:|---:|---:|---:|
+| **`4 × 4`** *(verified)* | `64` | `~256 – 384` | `64` | **`36`** (`16` PEs) | **`1.78×`** | `11` |
+| **`8 × 8`** *(verified)* | `512` | `~2,048 – 3,072` | `512` | **`136`** (`64` PEs) | **`3.76×`** | `23` |
+| **`16 × 16`** *(verified)* | `4,096` | `~16K – 25K` | `4,096` | **`528`** (`256` PEs) | **`7.76×`** | `47` |
+| **`32 × 32`** | `32,768` | `~131K – 197K` | `32,768` | **`2,080`** (`1,024` PEs) | **`15.75×`** | `95` |
+| **`64 × 64`** | `262,144` | `~1.05M – 1.57M` | `262,144` | **`8,256`** (`4,096` PEs) | **`31.75×`** | `191` |
+| **`128 × 128`** | `2,097,152` | `~8.4M – 12.6M` | `2,097,152` | **`32,896`** (`16,384` PEs) | **`63.75×`** | `383` |
+| **`256 × 256`** | `16,777,216` | `~67M – 101M` | `16,777,216` | **`131,328`** (`65,536` PEs) | **`127.75×`** | `767` |
+| **`512 × 512`** | `134,217,728` | `~537M – 805M` | `134,217,728` | **`524,800`** (`262,144` PEs) | **`255.75×`** | `1,535` |
+| **`1024 × 1024`** | `1,073,741,824` | `~4.3B – 6.4B` | `1,073,741,824` | **`2,098,176`** (`1,048,576` PEs) | **`511.75×`** | `3,071` |
+
+### Why the Difference Grows with `N`
+- **At `4 × 4`:** An ideal 1-MAC unit takes `64` cycles vs `36` cycles here (**`1.78×`** faster).
+- **At `1024 × 1024`:** An ideal 1-MAC unit needs **1.07 billion cycles** (and a scalar CPU needs **~4.3–6.4 billion cycles**), while a `1024 × 1024` configuration of this systolic array finishes in **~2.10 million cycles** — **`511.75×` fewer clock cycles**.
+- **Speedup scaling (`~N / 2`):**
+  $$\text{Speedup} = \frac{N^3}{N(2N + 1)} = \frac{N^2}{2N + 1} \approx \frac{N}{2}$$
+  Because this RTL processes one row of `A` at a time (`1 LOAD_ROW + N FEED + N DRAIN`), each row takes `2N + 1` cycles instead of `N^2` cycles. Overlapping rows with continuous streaming (`3N - 1` cycles) pushes speedup further to `~N^2 / 3` (`~349,639×` vs 1-MAC at `N = 1024`).
+- **Practical Hardware Tiling Note for `1024 × 1024`:** A single monolithic `1024 × 1024` array would require `1,048,576` physical PEs, which exceeds typical FPGA/ASIC budgets. In real accelerators, large matrices like `1024 × 1024` are tiled onto a smaller physical array such as `16 × 16` (`256` PEs): `(1024 / 16)^3 = 262,144` block multiplies × `528` cycles/block = `138,412,032` cycles — still **`7.76×` faster** than a 1-MAC unit while fitting in `256` PEs.
+
+---
+
+## 9. Synthesis & Tool Compatibility Notes
 
 - **Icarus Verilog (`iverilog -g2012`)**: Compiles and simulates both `pe.sv` and `systolic_array.sv` cleanly.
 - **Yosys `read_verilog -sv`**: Supports `pe.sv` (and `TB_files/pe_formal.sv`), but Yosys's built-in Verilog frontend does not parse SystemVerilog unpacked 2D array ports (`input logic signed [DATA_WIDTH-1:0] A_in [N-1:0][N-1:0]`) in `systolic_array.sv`. If synthesizing `systolic_array.sv` with open-source Yosys, wrap or flatten the `N × N` matrix ports to 1D packed vectors or use a SystemVerilog frontend plugin (such as `yosys-slang`).
